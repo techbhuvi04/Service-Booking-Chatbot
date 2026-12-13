@@ -1,0 +1,24 @@
+# Greenfield Motors chatbot — tested with Python 3.12
+# Install:  python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+
+# LLM + orchestration
+langchain-core==1.9.4              # prompts, tools, messages, Embeddings/Document interfaces
+langchain-groq==1.2.1              # ChatGroq: the LLM (Groq API)
+langchain-text-splitters==1.2.0    # MarkdownHeaderTextSplitter for the knowledge base
+langgraph==1.3.3                   # conversation workflow (StateGraph)
+langgraph-checkpoint-sqlite==3.2.0 # persistent conversation checkpoints (single local file)
+
+# Retrieval
+faiss-cpu==1.16.1                  # vector similarity search
+fastembed==0.9.1                   # local embedding model via ONNX (Groq has no embeddings API; no torch)
+
+# Storage safety
+filelock==4.5.3                    # cross-process lock around slots.json / bookings.json writes
+
+# App + config
+streamlit==1.68.0
+python-dotenv==1.2.4
+pydantic==2.14.4                   # structured LLM output + tool input schemas
+
+# Testing
+pytest==9.2.0
