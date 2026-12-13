@@ -219,7 +219,6 @@ def test_successful_booking_saves_and_marks_slot(paths):
     assert saved == [booking]
     raw_slot = next(s for s in json.loads(paths.slots.read_text())["slots"] if s["id"] == "S01")
     assert raw_slot["available"] is False
-    assert f.get_booking(booking["reference"].lower(), paths) == booking
 
 
 def test_invalid_booking_writes_nothing(paths):

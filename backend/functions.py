@@ -654,11 +654,3 @@ def _create_booking_locked(request: BookingRequest, p: DataPaths) -> BookingResu
         return BookingResult(False, "storage_error", "Sorry, we couldn't save your booking. Nothing was booked.")
 
     return BookingResult(True, "created", f"Booking confirmed. Reference: {booking['reference']}", booking)
-
-
-def get_booking(reference: str, paths: DataPaths | None = None) -> dict | None:
-    """Look up a saved booking by its reference (case-insensitive)."""
-    for booking in _read_json(_paths(paths).bookings)["bookings"]:
-        if booking["reference"].upper() == reference.strip().upper():
-            return booking
-    return None
