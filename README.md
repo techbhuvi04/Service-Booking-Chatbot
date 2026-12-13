@@ -4,19 +4,30 @@ A chatbot for the service department of a fictional car dealership. It answers q
 
 **Stack:** Python 3.12 · Streamlit · LangChain · LangGraph · Groq (LLM) · FAISS + fastembed (RAG) · JSON files · Pytest
 
+## Screenshots
+
+**1. Booking step by step:** the customer picks a service from the price list (prices come from `knowledge_base.md`), taps one of the real free slots, and the bot asks for name, phone and car one question at a time.
+
+![Booking flow: choosing a service, picking a slot and giving details](frontend/Sample1.jpeg)
+
+**2. Summary, explicit "yes", confirmation:** every detail is shown in a summary card; only after the customer replies **yes** is the booking saved, and the reference number (`GM-FFG35L`) is shown.
+
+![Booking summary, confirmation and booking reference](frontend/Sample2.jpeg)
+
 ---
 
 ## Contents
-1. [Features](#features)
-2. [Setup (fresh machine)](#setup-fresh-machine)
-3. [How it works](#how-it-works)
-4. [How the bot decides when to call a tool](#how-the-bot-decides-when-to-call-a-tool)
-5. [Booking safety: confirmation, double booking, failures](#booking-safety)
-6. [Key design decisions and why](#key-design-decisions-and-why)
-7. [Assumptions](#assumptions)
-8. [Testing](#testing)
-9. [Known limitations](#known-limitations)
-10. [What I'd do with one more week](#what-id-do-with-one-more-week)
+1. [Screenshots](#screenshots)
+2. [Features](#features)
+3. [Setup (fresh machine)](#setup-fresh-machine)
+4. [How it works](#how-it-works)
+5. [How the bot decides when to call a tool](#how-the-bot-decides-when-to-call-a-tool)
+6. [Booking safety: confirmation, double booking, failures](#booking-safety)
+7. [Key design decisions and why](#key-design-decisions-and-why)
+8. [Assumptions](#assumptions)
+9. [Testing](#testing)
+10. [Known limitations](#known-limitations)
+11. [What I'd do with one more week](#what-id-do-with-one-more-week)
 
 ---
 
