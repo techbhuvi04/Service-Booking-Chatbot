@@ -74,3 +74,19 @@ def test_full_booking_with_the_real_llm(bot):
     bookings = json.loads(config.BOOKINGS_PATH.read_text())["bookings"]
     assert len(bookings) == 1 and bookings[0]["reference"] in done
     assert bookings[0]["slot_id"] == "S08"
+
+
+def test_book_then_cancel_with_the_real_llm(bot):
+    ask(bot, "Book an oil change on Monday at 9 AM")
+    ask(bot, "Asha Rao")
+    ask(bot, "98765 43210")
+    ask(bot, "Honda City")
+    ask(bot, "yes")
+    reference = json.loads(config.BOOKINGS_PATH.read_text())["bookings"][0]["reference"]
+
+    summary = ask(bot, f"I can't make it, please cancel booking {reference}. My number is 98765 43210", thread="c")
+    assert "Shall I cancel this booking?" in summary
+    done = ask(bot, "yes", thread="c")
+
+    assert "has been cancelled" in done
+    assert json.loads(config.BOOKINGS_PATH.read_text())["bookings"][0]["status"] == "cancelled"

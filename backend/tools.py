@@ -13,6 +13,7 @@ string (structured output). No business rules live here — only translation.
 """
 
 import json
+from datetime import datetime
 from functools import lru_cache
 from typing import Literal
 
@@ -175,6 +176,44 @@ def create_booking(
         "booking": result.booking,
         "alternatives": [slot_to_dict(s) for s in result.alternatives],
     }
+
+
+# ---------- Cancelling an existing booking (graph-only, never bound to the LLM) ----------
+
+class BookingLookupInput(BaseModel):
+    reference: str = Field(description="Booking reference, e.g. GM-7K2QX9")
+    phone: str = Field(description="Mobile number used when booking")
+
+
+def _now() -> datetime:
+    """Current time on the app's 'today' (APP_TODAY can pin the date for demos)."""
+    return datetime.combine(config.get_today(), datetime.now().time())
+
+
+def _when(booking: dict) -> str:
+    start = datetime.fromisoformat(f"{booking['date']}T{booking['start_time']}")
+    return f"{start:%a %d %b %Y}, {fn.format_time(start.time())}"
+
+
+@tool(args_schema=BookingLookupInput)
+def lookup_booking(reference: str, phone: str) -> dict:
+    """Find a confirmed booking by reference + phone and the charge for cancelling it now.
+    Graph-only: the result contains personal data."""
+    booking = fn.find_booking(reference, phone)
+    if booking is None:
+        return {"found": False}
+    free_hours, _ = fn.get_cancellation_policy()
+    return {"found": True, "booking": booking, "when": _when(booking),
+            "fee_inr": fn.cancellation_fee(booking, _now()), "free_hours": free_hours}
+
+
+@tool(args_schema=BookingLookupInput)
+def cancel_booking(reference: str, phone: str) -> dict:
+    """Cancel a confirmed booking and free its slot. Graph-only, after an explicit yes."""
+    result = fn.cancel_booking(reference, phone, now=_now())
+    return {"success": result.success, "status": result.status, "message": result.message,
+            "booking": result.booking, "fee_inr": result.fee_inr,
+            "when": _when(result.booking) if result.booking else None}
 
 
 # The only tools the LLM may call.

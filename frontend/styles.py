@@ -71,6 +71,8 @@ html, body, [class*="css"] {{ font-family: var(--gm-font); }}
 
 .gm-success {{ border-color: #BFE6D0; background: linear-gradient(180deg, #F3FBF7 0%, #fff 60%); }}
 .gm-success .gm-card-title {{ color: #127A4B; }}
+.gm-cancelled {{ background: #F7F9FC; }}
+.gm-cancelled .gm-ref {{ text-decoration: line-through; color: var(--gm-slate); }}
 .gm-ref {{ font-size: 1.6rem; font-weight: 800; letter-spacing: .08em; color: var(--gm-navy); margin: 2px 0 6px; }}
 
 /* ---------- buttons (slot chips, confirm/cancel, suggestions) ---------- */

@@ -654,3 +654,117 @@ def _create_booking_locked(request: BookingRequest, p: DataPaths) -> BookingResu
         return BookingResult(False, "storage_error", "Sorry, we couldn't save your booking. Nothing was booked.")
 
     return BookingResult(True, "created", f"Booking confirmed. Reference: {booking['reference']}", booking)
+
+
+# =====================================================================
+# 5. Booking cancellation
+# =====================================================================
+
+REFERENCE_PATTERN = re.compile(r"GM-[A-Z0-9]{6}")
+
+
+def get_cancellation_policy(paths: DataPaths | None = None) -> tuple[int, int]:
+    """(free-cancellation window in hours, late-cancellation charge in ₹), parsed from the KB.
+
+    '- Free cancellation up to 4 hours before the appointment.'  -> 4
+    '- Cancellations within 4 hours or no-shows are charged ₹300.' -> 300
+    """
+    kb_text = _paths(paths).knowledge_base.read_text(encoding="utf-8")
+    section = _kb_section(kb_text, "Cancellation Policy")
+    hours = re.search(r"up to (\d+) hours", section)
+    fee = re.search(r"₹\s?([\d,]+)", section)
+    if not hours or not fee:
+        raise ValueError("Could not read the cancellation policy from the knowledge base")
+    return int(hours.group(1)), int(fee.group(1).replace(",", ""))
+
+
+def _appointment_start(booking: dict) -> datetime:
+    return datetime.fromisoformat(f"{booking['date']}T{booking['start_time']}")
+
+
+def find_booking(reference: str, phone: str, paths: DataPaths | None = None) -> dict | None:
+    """The confirmed booking with this reference, only if the phone number matches too.
+
+    Both are required on purpose: there is no login, so a reference alone (or a
+    phone number alone) must not be enough to see or cancel someone's booking.
+    """
+    wanted_ref = (reference or "").strip().upper()
+    wanted_phone = normalize_phone(phone or "")
+    if not REFERENCE_PATTERN.fullmatch(wanted_ref) or not wanted_phone:
+        return None
+    return next((b for b in _confirmed_bookings(_paths(paths))
+                 if b["reference"] == wanted_ref and b["phone"] == wanted_phone), None)
+
+
+def cancellation_fee(booking: dict, now: datetime, paths: DataPaths | None = None) -> int:
+    """₹0 if cancelled at least `free_hours` before the appointment, otherwise the KB charge."""
+    free_hours, fee = get_cancellation_policy(paths)
+    return 0 if _appointment_start(booking) - now >= timedelta(hours=free_hours) else fee
+
+
+@dataclass
+class CancelResult:
+    success: bool
+    status: str  # cancelled | not_found | already_started | busy | storage_error
+    message: str
+    booking: dict | None = None
+    fee_inr: int = 0
+
+
+def cancel_booking(reference: str, phone: str, paths: DataPaths | None = None,
+                   now: datetime | None = None) -> CancelResult:
+    """Cancel a confirmed booking and free its slot(s) — under the same lock as create_booking.
+
+    The booking record is kept with status "cancelled" (an audit trail), never deleted.
+    Write order mirrors create_booking: bookings.json first, then slots.json, with a
+    rollback if the second write fails. If the process dies in between, the slot just
+    stays marked taken a little longer — never double-booked.
+    """
+    p = _paths(paths)
+    now = now or datetime.now()
+    try:
+        with FileLock(p.lock, timeout=LOCK_TIMEOUT_SECONDS):
+            return _cancel_booking_locked(reference, phone, p, now)
+    except Timeout:
+        return CancelResult(False, "busy", "The booking system is busy. Please try again in a moment.")
+
+
+def _cancel_booking_locked(reference: str, phone: str, p: DataPaths, now: datetime) -> CancelResult:
+    booking = find_booking(reference, phone, p)  # re-read inside the lock
+    if booking is None:
+        return CancelResult(False, "not_found", "I couldn't find a confirmed booking with that reference and phone number.")
+    if _appointment_start(booking) <= now:
+        return CancelResult(False, "already_started", "That appointment has already started or passed, so it can't be cancelled here.")
+    fee = cancellation_fee(booking, now, p)
+
+    old_bookings = _read_json(p.bookings)
+    cancelled = {**booking, "status": "cancelled", "cancelled_at": now.isoformat(timespec="seconds"),
+                 "cancellation_fee_inr": fee}
+    new_bookings = {**old_bookings, "bookings": [
+        cancelled if b["reference"] == booking["reference"] else b for b in old_bookings["bookings"]]}
+
+    # Reopen the slots this booking occupied (its own slot + any it ran over), unless
+    # another confirmed booking still covers them. Slots that were taken in the original
+    # data can't be inside a booking's time (create_booking forbids overlaps), so they stay taken.
+    still_busy = [(_appointment_start(b), datetime.fromisoformat(f"{b['date']}T{b['end_time']}"))
+                  for b in _confirmed_bookings(p) if b["reference"] != booking["reference"]]
+    slots_data = _read_json(p.slots)
+
+    def reopen(slot: dict) -> bool:
+        start = datetime.fromisoformat(f"{slot['date']}T{slot['time']}")
+        covered = slot["date"] == booking["date"] and booking["start_time"] <= slot["time"] < booking["end_time"]
+        return covered and not any(b_start <= start < b_end for b_start, b_end in still_busy)
+
+    new_slots = {**slots_data, "slots": [{**s, "available": True} if reopen(s) else s for s in slots_data["slots"]]}
+
+    try:
+        _atomic_write_json(p.bookings, new_bookings)
+    except OSError:
+        return CancelResult(False, "storage_error", "Sorry, we couldn't cancel your booking right now. It is still active.")
+    try:
+        _atomic_write_json(p.slots, new_slots)
+    except OSError:
+        _atomic_write_json(p.bookings, old_bookings)  # roll back: the booking is active again
+        return CancelResult(False, "storage_error", "Sorry, we couldn't cancel your booking right now. It is still active.")
+
+    return CancelResult(True, "cancelled", f"Booking {booking['reference']} has been cancelled.", cancelled, fee)

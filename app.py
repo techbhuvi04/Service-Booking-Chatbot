@@ -25,6 +25,7 @@ SUGGESTIONS = [
     "How much is an oil change?",
     "Can I get a loaner car?",
     "Book a service appointment",
+    "Cancel my booking",
 ]
 
 st.set_page_config(page_title="Greenfield Motors · Service Assistant", page_icon="🚗", layout="centered")
@@ -89,6 +90,10 @@ def render_assistant_message(text: str, cards: list[dict], key: str, is_latest: 
             st.markdown(ui.summary_card_html(card), unsafe_allow_html=True)
         elif card["type"] == "confirmed":
             st.markdown(ui.confirmed_card_html(card), unsafe_allow_html=True)
+        elif card["type"] == "cancel_summary":
+            st.markdown(ui.cancel_summary_card_html(card), unsafe_allow_html=True)
+        elif card["type"] == "cancelled":
+            st.markdown(ui.cancelled_card_html(card), unsafe_allow_html=True)
 
     st.markdown(ui.display_text(text, cards))
 
@@ -99,6 +104,13 @@ def render_assistant_message(text: str, cards: list[dict], key: str, is_latest: 
                            on_click=queue_message, args=("yes",))
             cancel.button("No, cancel", key=f"{key}-no", width="stretch",
                           on_click=queue_message, args=("no",))
+        elif card["type"] == "cancel_summary" and is_latest:
+            # Buttons only send "yes"/"no": the same confirmation gate checks them.
+            yes, no, _ = st.columns([1, 1, 2])
+            yes.button("Yes, cancel", key=f"{key}-cancel-yes", type="primary", width="stretch",
+                       on_click=queue_message, args=("yes",))
+            no.button("No, keep it", key=f"{key}-cancel-no", width="stretch",
+                      on_click=queue_message, args=("no",))
         elif card["type"] == "slots" and card["slots"]:
             render_slot_card(card, f"{key}-{n}", clickable=is_latest)
 

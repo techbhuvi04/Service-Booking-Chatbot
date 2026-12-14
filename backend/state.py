@@ -47,6 +47,11 @@ class ChatState(TypedDict, total=False):
     summary_fingerprint: str | None  # hash of the details in that summary
     booking_reference: str | None  # set only after the backend saved the booking
 
+    # --- cancelling an existing booking (reference + phone must both match) ---
+    cancel_status: Literal["idle", "collecting", "awaiting_confirmation"]
+    cancel_reference: str | None
+    cancel_phone: str | None
+
     # --- per-turn scratch space (reset at the start of every turn) ---
     step_outcome: str  # how the last node went; routers read this
     response_parts: list[str]  # sentences that generate_response joins into the reply

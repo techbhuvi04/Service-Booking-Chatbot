@@ -50,3 +50,24 @@ def test_app_shows_a_clear_error_without_an_api_key(isolated_data, monkeypatch):
     app = AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not app.exception
     assert "GROQ_API_KEY is not set" in app.error[0].value
+
+
+def test_cancel_cards_escape_customer_input():
+    card = {"reference": "GM-ABC234", "services": ["Oil change"], "when": "Mon 11 Jan 2027, 9:00 AM",
+            "vehicle": "<script>x</script>", "fee_inr": 300}
+    rendered = ui.cancel_summary_card_html(card)
+    assert "<script>" not in rendered and "₹300 charge" in rendered
+    assert "GM-ABC234" in ui.cancelled_card_html({**card, "fee_inr": 0})
+
+
+def test_cancellation_text_is_not_repeated_under_its_card(isolated_data):
+    from tests.test_graph import book_and_get_reference, cancel_script, make_bot, talk
+    bot, llm = make_bot(isolated_data)
+    ref = book_and_get_reference(bot)
+    llm.script.update(cancel_script(ref))
+    summary = talk(bot, "c1", f"Cancel {ref}, my number is 9876543210")
+    done = talk(bot, "c1", "yes")
+    for reply in (summary, done):
+        shown = ui.display_text(reply.text, reply.ui_cards)
+        assert "free of charge" not in shown  # the card already shows "Free"
+    assert "Shall I cancel this booking?" in ui.display_text(summary.text, summary.ui_cards)

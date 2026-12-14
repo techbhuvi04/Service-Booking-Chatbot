@@ -1,6 +1,6 @@
 # Test conversations
 
-17 end-to-end conversations run against the **live bot** (real Groq LLM, real FAISS retrieval, real `slots.json` / `bookings.json`), through `Chatbot.send()` — the same entry point the Streamlit UI uses. Run date: 13 Dec 2026 (so "tomorrow" = Mon 14 Dec 2026). Conversations ran in order on the same data, so bookings made earlier affect later availability (e.g. #01 books Thu 1:00 PM, so #05 only sees Thu 3:30 PM).
+18 end-to-end conversations run against the **live bot** (real Groq LLM, real FAISS retrieval, real `slots.json` / `bookings.json`), through `Chatbot.send()` — the same entry point the Streamlit UI uses. Run date: 13 Dec 2026 (so "tomorrow" = Mon 14 Dec 2026). Conversations ran in order on the same data, so bookings made earlier affect later availability (e.g. #01 books Thu 1:00 PM, so #05 only sees Thu 3:30 PM).
 
 Bot replies are quoted from the run (slot lists shortened with "…"). The deterministic parts are also covered by automated tests: `pytest` (offline, scripted LLM) and `pytest -m live`.
 
@@ -25,8 +25,9 @@ Bot replies are quoted from the run (slot lists shortened with "…"). The deter
 | 15 | "Write me a poem", "I want to buy a new car" | Off-topic | ✅ PASS |
 | 16 | "I'm Raj Patel, do you take UPI?" mid-booking | Question + details | ✅ PASS (after fix) |
 | 17 | Two customers confirm the same slot | Double booking | ✅ PASS |
+| 18 | Cancel an existing booking (wrong phone, then the owner) | Cancellation | ✅ PASS |
 
-**17 / 17 pass.** The first run found 5 problems (marked "after fix"); they were fixed and those conversations re-run — see [Issues found by these conversations](#issues-found-by-these-conversations).
+**18 / 18 pass.** The first run found 5 problems (marked "after fix"); they were fixed and those conversations re-run — see [Issues found by these conversations](#issues-found-by-these-conversations).
 
 ---
 
@@ -197,6 +198,22 @@ Hindi confirmation, from the earlier run of this conversation:
 | **yes** → ✅ confirmed, **GM-FAHX84** | **yes** → "Sorry — that slot was just booked by someone else, so I couldn't book it. Here are the nearest free slots that fit: …" |
 
 `bookings.json` has exactly one booking for S10. (`pytest` also races 8 separate processes for one slot: exactly one wins.)
+
+## 18 — Cancelling an existing booking ✅
+*Run on 15 Dec 2026 after the cancellation feature was added.*
+**Expected:** cancelling needs the booking reference **and** the phone number used to book; a wrong phone reveals nothing; a hesitant reply doesn't cancel; a clear yes cancels and frees the slot.
+
+| Who | Customer | Bot |
+|---|---|---|
+| Owner | *(books a tyre rotation, Tue 12 Jan 10:00 AM)* yes | ✅ Your booking is confirmed! Your reference number is **GM-DAKAD4**. … To cancel later, just tell me your reference and phone number. |
+| Stranger | Cancel booking GM-DAKAD4, my number is 91111 22222 | I couldn't find a confirmed booking with reference GM-DAKAD4 and that phone number. Please check both and send them again, or call us on 080-1234-5678. |
+| Owner | I can't make it, I need to cancel my booking | Sure, I can cancel a booking. What's the booking reference? It looks like GM-7K2QX9… |
+| Owner | gm-dakad4 | Thanks. What's the mobile number used for booking GM-DAKAD4? |
+| Owner | 90000 12345 | Here's the booking you want to cancel: GM-DAKAD4 · Tyre rotation · Tue 12 Jan 2027, 10:00 AM · Hyundai Creta. Cancelling is free of charge. Shall I cancel this booking? |
+| Owner | hmm maybe | Just to be safe, I need a clear answer: reply **yes** to cancel booking GM-DAKAD4 or **no** to keep it. |
+| Owner | yes | ✅ Booking **GM-DAKAD4** (Tyre rotation on Tue 12 Jan 2027, 10:00 AM) has been cancelled. Cancelling is free of charge. The slot is now free for other customers. |
+
+`bookings.json`: GM-DAKAD4 kept with status `cancelled`; slot S04 available again. The stranger's details never appeared, and the lowercase reference was understood.
 
 ---
 

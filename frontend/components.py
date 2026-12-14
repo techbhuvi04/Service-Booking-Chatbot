@@ -73,6 +73,29 @@ def confirmed_card_html(card: dict) -> str:
 </div>"""
 
 
+def cancel_summary_card_html(card: dict) -> str:
+    fee = f"₹{card['fee_inr']:,} charge" if card["fee_inr"] else "Free"
+    rows = [
+        _row("Reference", card["reference"]),
+        _row("Service", " + ".join(card["services"])),
+        _row("When", card["when"]),
+        _row("Car", card["vehicle"]),
+        _row("Cancellation", fee, "gm-total"),
+    ]
+    return f'<div class="gm-card"><div class="gm-card-title">Cancel this booking?</div>{"".join(rows)}</div>'
+
+
+def cancelled_card_html(card: dict) -> str:
+    fee = f"₹{card['fee_inr']:,} cancellation charge" if card["fee_inr"] else "No cancellation charge"
+    return f"""
+<div class="gm-card gm-cancelled">
+  <div class="gm-card-title">Booking cancelled</div>
+  <div class="gm-ref">{html.escape(card["reference"])}</div>
+  {_row("Was", card["when"])}
+  <div class="gm-note">{html.escape(fee)} · the slot is free again.</div>
+</div>"""
+
+
 def display_text(text: str, cards: list[dict]) -> str:
     """The bot's text for display: parts shown as cards are removed, and single
     newlines become markdown line breaks."""

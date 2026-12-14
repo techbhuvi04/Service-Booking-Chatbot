@@ -29,6 +29,13 @@ def route_after_classify(state: ChatState) -> str:
 
     if intent in ("error", "too_long"):
         return "generate_response"
+    cancel_status = state.get("cancel_status", "idle")
+    if intent == "cancel_booking":
+        return "collect_cancellation"
+    if cancel_status == "awaiting_confirmation" and intent in ("confirm", "reject"):
+        return "confirm_cancellation"
+    if cancel_status == "collecting" and intent == "provide_details":
+        return "collect_cancellation"  # giving the reference or phone number
     if status == "awaiting_confirmation" and intent in ("confirm", "reject"):
         return "confirm_booking"
     if intent == "reject":
@@ -112,12 +119,14 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     graph.add_node("create_booking", nodes.create_booking)
     graph.add_node("handle_unavailable_slot", nodes.handle_unavailable_slot)
     graph.add_node("handle_off_topic", nodes.handle_off_topic)
+    graph.add_node("collect_cancellation", nodes.collect_cancellation)
+    graph.add_node("confirm_cancellation", nodes.confirm_cancellation)
     graph.add_node("generate_response", nodes.generate_response)
 
     graph.add_edge(START, "classify_intent")
     graph.add_conditional_edges("classify_intent", route_after_classify, [
         "answer_question", "handle_off_topic", "check_availability", "collect_details",
-        "confirm_booking", "generate_response"])
+        "confirm_booking", "collect_cancellation", "confirm_cancellation", "generate_response"])
     graph.add_conditional_edges("collect_details", route_after_collect,
                                 ["check_availability", "validate_booking", "generate_response"])
     graph.add_conditional_edges("check_availability", route_after_availability,
@@ -132,6 +141,8 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     graph.add_edge("handle_unavailable_slot", "generate_response")
     graph.add_edge("handle_off_topic", "generate_response")
     graph.add_conditional_edges("answer_question", route_after_answer, ["validate_booking", "generate_response"])
+    graph.add_edge("collect_cancellation", "generate_response")
+    graph.add_edge("confirm_cancellation", "generate_response")
     graph.add_edge("generate_response", END)
 
     return graph.compile(checkpointer=checkpointer)

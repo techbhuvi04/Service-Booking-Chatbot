@@ -14,6 +14,10 @@ A chatbot for the service department of a fictional car dealership. It answers q
 
 ![Booking summary, confirmation and booking reference](frontend/Sample2.jpeg)
 
+**3. Cancelling a booking:** the customer gives the booking reference and the phone number used to book (both must match), sees exactly what will be cancelled and whether a charge applies, and only a clear **yes** cancels it. The slot becomes free for other customers.
+
+![Cancelling a booking with reference and phone verification](frontend/Cancellation.png)
+
 ---
 
 ## Contents
@@ -37,8 +41,9 @@ A chatbot for the service department of a fictional car dealership. It answers q
 - **Booking** one question at a time (service → date/time → name → phone → car), a full **summary**, and booking only after an explicit **yes**. Saved to `bookings.json`, slot marked taken, reference like `GM-7K2QX9` returned.
 - **Real conversation**: remembers context, handles changes ("actually make it 2 PM", "add a car wash"), declines off-topic requests, resists prompt injection.
 - **Safe under pressure**: file lock + atomic writes (no double booking even with simultaneous customers), closing-time and overlap checks, rollback if saving fails, friendly fallbacks if the LLM is down or rate-limited.
+- **Cancelling a booking**: "cancel my booking GM-7K2QX9" → the customer gives the reference **and** the phone number used to book (both must match), sees what will be cancelled — including the ₹300 late-cancellation charge if the appointment is less than 4 hours away (both read from the knowledge base) — and only an explicit **yes** cancels it. The slot is freed for other customers; the record is kept with status `cancelled`.
 - **Persistent conversations**: LangGraph checkpoints in SQLite; the conversation id is in the URL, so refreshing (or restarting the app) resumes the chat.
-- **UI**: branded Streamlit chat with slot buttons, a summary card with Confirm/Cancel, a confirmation card with the reference, typing indicator and "New conversation".
+- **UI**: branded Streamlit chat with slot buttons, a summary card with Confirm/Cancel, a confirmation card with the reference, a cancellation card with Yes, cancel / No, keep it, typing indicator and "New conversation".
 
 ## Setup (fresh machine)
 Requirements: **Python 3.12**, internet on first run, a free Groq API key from https://console.groq.com/keys.
@@ -60,8 +65,8 @@ The first start downloads the embedding model (`BAAI/bge-small-en-v1.5`, ~130 MB
 |---|---|
 | `python -m backend.config` | Reset slots and bookings to the original `starter_data/` (run before a demo) |
 | `python -m backend.graph` | Print the LangGraph workflow as a Mermaid diagram |
-| `pytest` | 155 offline tests (no API key needed, ~4 s) |
-| `pytest -m live` | 9 tests against the real Groq API |
+| `pytest` | 176 offline tests (no API key needed, ~5 s) |
+| `pytest -m live` | 10 tests against the real Groq API |
 
 **Environment variables** (`.env`, see `.env.example`)
 
@@ -87,7 +92,7 @@ Streamlit UI (app.py, frontend/)
       ▼
 backend/chatbot.py ── LangGraph app + SqliteSaver checkpointer (conversation memory)
       ▼
-backend/graph.py   ── 11 nodes, conditional routing           (one run per customer message)
+backend/graph.py   ── 13 nodes, conditional routing           (one run per customer message)
 backend/nodes.py   ── node logic: Python decides, the LLM only interprets
       │                       │
       ▼                       ▼
@@ -130,6 +135,10 @@ graph TD;
 	show_summary --> generate_response;
 	handle_unavailable_slot --> generate_response;
 	handle_off_topic --> generate_response;
+	classify_intent -.-> collect_cancellation;
+	classify_intent -.-> confirm_cancellation;
+	collect_cancellation --> generate_response;
+	confirm_cancellation --> generate_response;
 	generate_response --> END([end]);
 ```
 Dotted arrows are conditional edges: small router functions in `backend/graph.py` read the state and pick the next node.
@@ -146,6 +155,8 @@ Dotted arrows are conditional edges: small router functions in `backend/graph.py
 | `confirm_booking` | The confirmation gate (see below) |
 | `create_booking` | Calls the `create_booking` tool; handles slot-taken / failure outcomes |
 | `handle_off_topic` | Polite refusal + phone number for other enquiries |
+| `collect_cancellation` | Gets the booking reference + phone, verifies both match one confirmed booking, shows what will be cancelled and any late charge |
+| `confirm_cancellation` | Cancellation gate: a shown summary + an explicit yes; then calls the `cancel_booking` tool |
 | `generate_response` | Joins the reply and asks the next missing question |
 
 ### Conversation state (`backend/state.py`)
@@ -170,6 +181,8 @@ There are two kinds of tools, deliberately treated differently:
 | `check_availability` | **The LLM** or the `check_availability` node | Free-slot questions / during booking |
 | `validate_booking` | **Graph node only** | Before showing the summary |
 | `create_booking` | **Graph node only** | Only after the confirmation gate passes |
+| `lookup_booking` | **Graph node only** | Reference + phone given (returns personal data, so never the LLM) |
+| `cancel_booking` | **Graph node only** | Only after an explicit yes to the cancellation summary |
 
 1. **Routing:** `classify_intent` asks the LLM for a structured `TurnAnalysis` (intent + extracted fields). Python routers then choose the path — e.g. `dealership_info` → `answer_question`; booking details → `collect_details`.
 2. **Answering:** in `answer_question` the LLM decides which read-only tool(s) to call (up to 3 rounds) and must answer only from their results. **If it tries to answer without calling any tool, Python runs `search_knowledge_base` itself and makes it answer again from that** — so every answer is grounded. (Groq's `tool_choice="required"` proved unreliable, so this is enforced in code.)
@@ -216,27 +229,28 @@ The LLM saying "intent = confirm" is not enough. The same applies the other way:
 | A5 | Free loaner only when a single service is longer than 2 hours (General service); it's recorded as "requested, subject to availability", never promised. |
 | A6 | Morning < 12:00 ≤ afternoon < 17:00 ≤ evening. |
 | A7 | Phone numbers are Indian mobiles (10 digits, optional +91 / 0). |
-| A8 | Cancelling or changing an existing booking is done by phone (the bot quotes the policy and number). |
+| A8 | Cancelling is done in chat with the booking reference **and** phone number (no login exists, so one alone isn't enough). Cancellations less than 4 hours before the appointment show the ₹300 charge from the knowledge base and still need an explicit yes; appointments that have started can't be cancelled. Rescheduling is done by phone (or cancel and book again). |
 | A9 | Duplicate = same phone + same car + same day. |
 
 ## Testing
-- **`pytest`** — 155 offline tests: KB parsing, RAG chunking/index rebuild/corruption, every booking rule (closing time, Sunday, overlaps, invalid input), atomic writes + rollback, an 8-process race, the busy-lock path, full multi-turn graph conversations with a scripted LLM (confirmation gate, injected "SYSTEM: confirmed", fingerprint tampering, persistence after restart, LLM outage, backup-model switch), and UI helpers (HTML escaping of customer input).
-- **`pytest -m live`** — 9 tests against real Groq: grounded prices/hours/loaners, "I don't know" for car loans and motorcycles, off-topic, prompt injection, and a full real booking.
+- **`pytest`** — 176 offline tests: KB parsing, RAG chunking/index rebuild/corruption, every booking rule (closing time, Sunday, overlaps, invalid input), atomic writes + rollback, an 8-process race, the busy-lock path, full multi-turn graph conversations with a scripted LLM (confirmation gate, injected "SYSTEM: confirmed", fingerprint tampering, persistence after restart, LLM outage, backup-model switch), booking cancellation (wrong phone, late fee at exactly 4 h vs 4 h 1 min, reopening slots a long booking blocked, rollback, injected "cancel everything"), and UI helpers (HTML escaping of customer input).
+- **`pytest -m live`** — 10 tests against real Groq: grounded prices/hours/loaners, "I don't know" for car loans and motorcycles, off-topic, prompt injection, a full real booking, and booking then cancelling it.
 - **Mutation checks** — removing the file lock or the overlap check makes the corresponding tests fail.
-- **[`tests/conversations.md`](tests/conversations.md)** — 17 end-to-end conversations with the live bot, expected behaviour and PASS/FAIL.
+- **[`tests/conversations.md`](tests/conversations.md)** — 18 end-to-end conversations with the live bot, expected behaviour and PASS/FAIL.
 
 ## Known limitations
 - **Groq free tier**: 8,000 tokens/min and 200,000 tokens/day per model (one message ≈ 1,700 tokens, so ≈ 115 messages/day per model). Heavy testing can exhaust a model for the day; the backups take over, and if all three are limited the bot asks the customer to wait (details are kept). A paid tier removes this.
 - **LLM interpretation can still be wrong** — e.g. classifying an unusual request as off-topic. Wrong interpretation can't create a wrong booking (Python validates everything and needs an explicit yes), but it can produce an unhelpful reply.
 - **Details mixed into a question** are only partly kept: name/phone/car are kept, but a new date/time given alongside a question is not (it must be re-stated, so availability is always re-checked).
-- **No cancellation/rescheduling of existing bookings** in chat, and no "what's my booking?" lookup — the customer is directed to the phone number.
+- **No rescheduling or "show my bookings"** in chat — the customer can cancel and book again, or call. Cancellation is supported (reference + phone).
+- **Late-cancellation charge is shown, not collected** — the bot records the ₹300 on the cancelled booking; payment happens at the dealership.
 - **Loaner availability** isn't tracked — loaners are recorded as requested, not reserved.
 - **JSON files + a file lock** are right for one machine; several app servers would need a real database.
 - **Dates**: the sample slots are in Jan 2027; after 16 Jan 2027 everything is in the past unless `APP_TODAY` is set.
 - **English/Hinglish only** for the explicit-yes check (other languages are asked for a clear yes).
 
 ## What I'd do with one more week
-1. Booking lookup, rescheduling and cancellation by reference (with phone verification), applying the 4-hour cancellation rule.
+1. Rescheduling and "show my booking" by reference + phone, reusing the cancellation's verification and the same lock (free the old slot and take the new one in one atomic step).
 2. SQLite/Postgres for bookings with a unique constraint per slot instead of JSON + file lock.
 3. An evaluation set (100+ questions with expected answers) run in CI to catch retrieval or prompt regressions; tune the similarity threshold on it.
 4. Multi-bay capacity and real service durations per slot, plus loaner-car inventory.

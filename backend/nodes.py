@@ -275,7 +275,7 @@ def collect_details(state: ChatState) -> dict:
 
     notes = notes_a + notes_c
     unchanged_status = "awaiting_confirmation" if status == "awaiting_confirmation" else "collecting"
-    updates = {**base, **changed, "booking_status": unchanged_status,
+    updates = {**base, **changed, "booking_status": unchanged_status, **CANCEL_RESET,
                **_cancel_pending_confirmation(state, changed, notes)}
     return {**updates, "response_parts": [*state.get("response_parts", []), *notes]}
 
@@ -447,7 +447,8 @@ def create_booking(state: ChatState) -> dict:
         confirmation = (
             f"✅ Your booking is confirmed! Your reference number is **{b['reference']}**.\n"
             f"{services_text(b['services'])} for your {b['vehicle']} on {state['booking_summary']['when']}.")
-        parts += [confirmation, f"If you need to change or cancel, please call us on {phone}."]
+        parts += [confirmation, "To cancel later, just tell me your reference and phone number. "
+                                f"To change the booking, please call us on {phone}."]
         card = {"type": "confirmed", "booking": b, "when": state["booking_summary"]["when"],
                 "replaces_text": confirmation}
         return {**cleared_booking(), "booking_status": "confirmed", "confirmation_status": "confirmed",
@@ -470,6 +471,117 @@ def create_booking(state: ChatState) -> dict:
     # busy / storage_error: nothing was saved; keep the summary so "yes" can retry.
     parts.append(f"{result['message']} You can reply **yes** to try again, or call us on {phone}.")
     return {"response_parts": parts, "step_outcome": "failed"}
+
+
+# ---------------------------------------------------------------- cancelling a booking
+
+CANCEL_RESET = {"cancel_status": "idle", "cancel_reference": None, "cancel_phone": None}
+
+
+def _fee_text(fee: int, free_hours: int | None = None) -> str:
+    if fee:
+        return (f"Because the appointment is less than {free_hours or 4} hours away, "
+                f"a cancellation charge of ₹{fee:,} applies.")
+    return "Cancelling is free of charge."
+
+
+def collect_cancellation(state: ChatState) -> dict:
+    """Get the booking reference and phone, verify both, then show what will be cancelled.
+
+    Both must match the same confirmed booking: there is no login, so either one
+    alone would let a stranger cancel someone else's appointment.
+    """
+    analysis = state.get("turn_analysis", {})
+    parts = list(state.get("response_parts", []))
+    updates: dict = {"cancel_status": "collecting", "step_outcome": "cancel_flow"}
+    if state.get("booking_status") == "awaiting_confirmation":  # a pending new booking is set aside
+        updates.update(booking_status="collecting", confirmation_status="none",
+                       summary_fingerprint=None, booking_summary=None)
+
+    reference = state.get("cancel_reference")
+    given_ref = (analysis.get("booking_reference") or "").strip().upper()
+    if given_ref:
+        if fn.REFERENCE_PATTERN.fullmatch(given_ref):
+            reference = given_ref
+        else:
+            parts.append("That doesn't look like a booking reference — they look like GM-7K2QX9.")
+    elif not reference and state.get("booking_status") == "confirmed":
+        reference = state.get("booking_reference")  # "cancel it" right after booking in this chat
+
+    phone = state.get("cancel_phone")
+    if analysis.get("phone"):
+        phone = fn.normalize_phone(analysis["phone"]) or phone
+        if not fn.normalize_phone(analysis["phone"]):
+            parts.append("That phone number doesn't look right — I need a 10-digit Indian mobile number.")
+    elif not phone and reference and reference == state.get("booking_reference"):
+        phone = state.get("phone")  # same conversation that made the booking
+    updates.update(cancel_reference=reference, cancel_phone=phone)
+
+    if not reference:
+        parts.append("Sure, I can cancel a booking. What's the booking reference? It looks like GM-7K2QX9 "
+                     "and was shown when the booking was confirmed.")
+        return {**updates, "response_parts": parts}
+    if not phone:
+        parts.append(f"Thanks. What's the mobile number used for booking {reference}?")
+        return {**updates, "response_parts": parts}
+
+    found = tools.lookup_booking.invoke({"reference": reference, "phone": phone})
+    if not found["found"]:
+        parts.append(f"I couldn't find a confirmed booking with reference {reference} and that phone number. "
+                     f"Please check both and send them again, or call us on {fn.get_contact_phone()}.")
+        return {**updates, "cancel_reference": None, "cancel_phone": None, "response_parts": parts}
+
+    b = found["booking"]
+    summary = "\n".join([
+        "Here's the booking you want to cancel:",
+        f"• Reference: {b['reference']}",
+        f"• Service(s): {services_text(b['services'])}",
+        f"• When: {found['when']}",
+        f"• Car: {b['vehicle']}",
+    ])
+    # The card shows the booking AND the charge, so it replaces both in the UI.
+    details = f"{summary}\n\n{_fee_text(found['fee_inr'], found['free_hours'])}"
+    parts += [details, "Shall I cancel this booking? Please reply **yes** to cancel it or **no** to keep it."]
+    card = {"type": "cancel_summary", "reference": b["reference"], "services": b["services"],
+            "when": found["when"], "vehicle": b["vehicle"], "fee_inr": found["fee_inr"],
+            "replaces_text": details}
+    return {**updates, "cancel_status": "awaiting_confirmation", "response_parts": parts,
+            "ui_cards": [*state.get("ui_cards", []), card]}
+
+
+def confirm_cancellation(state: ChatState) -> dict:
+    """The cancellation gate: a shown summary + a clear yes (regex, not just the LLM)."""
+    parts = list(state.get("response_parts", []))
+    reference = state.get("cancel_reference")
+    text = re.sub(r"[^\w\s']", " ", latest_customer_text(state).lower()).strip()
+
+    if state.get("intent") == "reject" and CLEAR_NO.match(text):
+        parts.append(f"No problem — booking {reference} is still confirmed.")
+        return {**CANCEL_RESET, "response_parts": parts, "step_outcome": "cancel_flow"}
+    if not is_explicit_yes(latest_customer_text(state)) or state.get("intent") != "confirm":
+        parts.append(f"Just to be safe, I need a clear answer: reply **yes** to cancel booking {reference} "
+                     "or **no** to keep it.")
+        return {"response_parts": parts, "step_outcome": "cancel_flow"}
+
+    result = tools.cancel_booking.invoke({"reference": reference, "phone": state.get("cancel_phone")})
+    if result["status"] in ("busy", "storage_error"):  # nothing changed: let "yes" retry
+        parts.append(f"{result['message']} You can reply **yes** to try again, or call us on {fn.get_contact_phone()}.")
+        return {"response_parts": parts, "step_outcome": "cancel_flow"}
+    if not result["success"]:
+        parts.append(result["message"])
+        return {**CANCEL_RESET, "response_parts": parts, "step_outcome": "cancel_flow"}
+
+    b = result["booking"]
+    message = (f"✅ Booking **{b['reference']}** ({services_text(b['services'])} on {result['when']}) has been cancelled."
+               f"\n\n{_fee_text(result['fee_inr'])} The slot is now free for other customers.")
+    parts.append(message)
+    updates = {**CANCEL_RESET, "response_parts": parts, "step_outcome": "cancel_flow",
+               "ui_cards": [*state.get("ui_cards", []), {"type": "cancelled", "reference": b["reference"],
+                                                          "when": result["when"], "fee_inr": result["fee_inr"],
+                                                          "replaces_text": message}]}
+    if b["reference"] == state.get("booking_reference"):
+        updates.update(booking_status="idle", booking_reference=None)
+    return updates
 
 
 def _question_for(field: str, state: ChatState) -> tuple[str, dict | None]:
@@ -500,7 +612,10 @@ def generate_response(state: ChatState) -> dict:
     status = state.get("booking_status", "idle")
     missing = missing_fields(state)
 
-    if status == "collecting" and missing and state.get("intent") not in ("error", "too_long"):
+    cancel_turn = state.get("step_outcome") == "cancel_flow"
+    if cancel_turn:
+        pass  # the cancellation nodes already asked their own question
+    elif status == "collecting" and missing and state.get("intent") not in ("error", "too_long"):
         if missing[0] in ("appointment_date", "appointment_time") and any(c["type"] == "slots" for c in cards):
             # Slots were already listed this turn (e.g. alternatives): don't list them twice.
             parts.append("Which slot would you like? You can tap one below or type another day or time.")
@@ -510,6 +625,8 @@ def generate_response(state: ChatState) -> dict:
             cards += [card] if card else []
     elif status == "awaiting_confirmation" and state.get("step_outcome") not in ("summary_shown", "needs_explicit_yes"):
         parts.append("Shall I go ahead and confirm your booking? Please reply **yes** or **no**.")
+    if not cancel_turn and state.get("cancel_status") == "awaiting_confirmation":
+        parts.append(f"Shall I cancel booking {state.get('cancel_reference')}? Please reply **yes** or **no**.")
     if not parts:
         first_turn = not any(isinstance(m, AIMessage) for m in state.get("messages", []))
         parts.append(GREETING if first_turn else "Happy to help! Is there anything else I can do for you?")

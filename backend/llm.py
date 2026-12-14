@@ -28,7 +28,7 @@ MAX_TOOL_ROUNDS = 3
 
 Intent = Literal[
     "greeting", "dealership_info", "check_availability", "book_appointment",
-    "provide_details", "modify_booking", "confirm", "reject", "off_topic",
+    "provide_details", "modify_booking", "confirm", "reject", "off_topic", "cancel_booking",
 ]
 
 
@@ -62,6 +62,7 @@ class TurnAnalysis(BaseModel):
     appointment_time: str | None = Field(description="HH:MM 24-hour")
     part_of_day: Literal["morning", "afternoon", "evening"] | None
     loaner_requested: bool | None
+    booking_reference: str | None = Field(description="Existing booking reference, e.g. GM-7K2QX9")
 
 
 def make_llm(model_name: str, api_key: str) -> ChatGroq:

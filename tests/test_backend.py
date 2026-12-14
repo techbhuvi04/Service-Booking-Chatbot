@@ -8,7 +8,7 @@ import json
 import multiprocessing
 import re
 import shutil
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from filelock import FileLock
@@ -370,3 +370,116 @@ def test_back_to_back_appointments_are_allowed(paths):
     # Saturday 09:30 General service ends 12:30, exactly when S13 starts: no overlap.
     assert f.create_booking(make_request(services=["General service"], slot_id="S12"), paths).success
     assert slot_available(paths, "S13")
+
+
+# ---------- Booking cancellation ----------
+
+
+LONG_BEFORE = datetime(2027, 1, 1, 10, 0)
+
+
+def booked(paths, **overrides):
+    result = f.create_booking(make_request(**overrides), paths)
+    assert result.success
+    return result.booking
+
+
+def test_cancellation_policy_is_read_from_the_knowledge_base(paths):
+    assert f.get_cancellation_policy(paths) == (4, 300)
+
+
+def test_booking_is_found_only_with_reference_and_matching_phone(paths):
+    b = booked(paths)
+    assert f.find_booking(b["reference"].lower(), "+91 98765 43210", paths)["reference"] == b["reference"]
+    assert f.find_booking(b["reference"], "9123456789", paths) is None  # someone else's phone
+    assert f.find_booking("GM-XXXXXX", "9876543210", paths) is None     # wrong reference
+    assert f.find_booking("not a ref", "9876543210", paths) is None
+
+
+def test_cancel_frees_the_slot_and_keeps_the_record(paths):
+    b = booked(paths)
+    result = f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+
+    assert result.success and result.fee_inr == 0
+    assert slot_available(paths, "S01")
+    saved = json.loads(paths.bookings.read_text())["bookings"][0]
+    assert saved["status"] == "cancelled" and saved["cancellation_fee_inr"] == 0
+    assert f.find_booking(b["reference"], "9876543210", paths) is None  # can't cancel twice
+
+
+def test_cancel_reopens_the_slots_a_long_booking_ran_over(paths):
+    b = booked(paths, services=["General service"], slot_id="S08")  # Thu 13:00-16:00 blocks S09 15:30
+    assert not slot_available(paths, "S09")
+
+    f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+
+    assert slot_available(paths, "S08") and slot_available(paths, "S09")
+
+
+def test_cancel_never_reopens_slots_taken_in_the_original_data(paths):
+    b = booked(paths)  # Mon 9:00
+    f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+    assert not slot_available(paths, "S02")  # Mon 11:00 was taken in starter data
+
+
+def test_wrong_phone_cancels_nothing(paths):
+    b = booked(paths)
+    result = f.cancel_booking(b["reference"], "9123456789", paths, now=LONG_BEFORE)
+    assert result.status == "not_found"
+    assert not slot_available(paths, "S01")
+
+
+@pytest.mark.parametrize("now, fee", [
+    (datetime(2027, 1, 11, 5, 0), 0),     # exactly 4 hours before 9:00 -> still free
+    (datetime(2027, 1, 11, 5, 1), 300),   # inside the 4-hour window -> ₹300
+    (datetime(2027, 1, 11, 8, 59), 300),
+])
+def test_late_cancellation_fee(paths, now, fee):
+    b = booked(paths)
+    assert f.cancel_booking(b["reference"], "9876543210", paths, now=now).fee_inr == fee
+
+
+def test_started_appointment_cannot_be_cancelled(paths):
+    b = booked(paths)
+    result = f.cancel_booking(b["reference"], "9876543210", paths, now=datetime(2027, 1, 11, 9, 0))
+    assert result.status == "already_started" and not slot_available(paths, "S01")
+
+
+def test_cancelled_slot_and_customer_can_book_again(paths):
+    b = booked(paths)
+    f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+    again = f.create_booking(make_request(), paths)  # same phone, car, day: no longer a duplicate
+    assert again.success and again.booking["reference"] != b["reference"]
+
+
+def test_failed_slot_write_rolls_the_cancellation_back(paths, monkeypatch):
+    b = booked(paths)
+    real_write = f._atomic_write_json
+
+    def failing_write(path, data):
+        if path == paths.slots:
+            raise OSError("disk full")
+        real_write(path, data)
+
+    monkeypatch.setattr(f, "_atomic_write_json", failing_write)
+    result = f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+
+    assert result.status == "storage_error"
+    assert json.loads(paths.bookings.read_text())["bookings"][0]["status"] == "confirmed"
+    assert not slot_available(paths, "S01")
+
+
+def test_cancel_waits_for_the_booking_lock(paths, monkeypatch):
+    b = booked(paths)
+    monkeypatch.setattr(f, "LOCK_TIMEOUT_SECONDS", 0.2)
+    ctx = multiprocessing.get_context("spawn")
+    locked, release = ctx.Event(), ctx.Event()
+    holder = ctx.Process(target=_hold_lock, args=(paths.lock, locked, release))
+    holder.start()
+    try:
+        assert locked.wait(timeout=10)
+        result = f.cancel_booking(b["reference"], "9876543210", paths, now=LONG_BEFORE)
+    finally:
+        release.set()
+        holder.join()
+    assert result.status == "busy" and not slot_available(paths, "S01")
