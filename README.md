@@ -8,6 +8,8 @@ An AI assistant for a car dealership's service department that answers **only** 
 
 ![Python](https://img.shields.io/badge/Python-3.12-0B1F3A?logo=python&logoColor=white) ![Streamlit](https://img.shields.io/badge/UI-Streamlit-2563EB?logo=streamlit&logoColor=white) ![LangGraph](https://img.shields.io/badge/Workflow-LangGraph-0B1F3A) ![LangChain](https://img.shields.io/badge/Tools-LangChain-2563EB) ![Groq](https://img.shields.io/badge/LLM-Groq-0B1F3A) ![FAISS](https://img.shields.io/badge/RAG-FAISS-2563EB) ![Tests](https://img.shields.io/badge/tests-177%20offline%20%2B%2010%20live-127A4B)
 
+
+### LIVE DEMO - https://bookingchatbot.streamlit.app/?c=105009549acd4bcea873ad1ac34ebd39
 <img src="frontend/Sample2.jpeg" alt="Booking summary card, the customer's explicit yes, and the confirmation card with reference GM-FFG35L" width="100%">
 
 <sub>Every detail in a summary card · saved only after an explicit <b>yes</b> · then a booking reference</sub>
