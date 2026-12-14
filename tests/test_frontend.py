@@ -47,6 +47,7 @@ def test_opening_hours_are_grouped_for_the_sidebar(isolated_data):
 
 def test_app_shows_a_clear_error_without_an_api_key(isolated_data, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.chdir(isolated_data)  # no .streamlit/secrets.toml here, so no key from secrets either
     app = AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not app.exception
     assert "GROQ_API_KEY is not set" in app.error[0].value
@@ -71,3 +72,16 @@ def test_cancellation_text_is_not_repeated_under_its_card(isolated_data):
         shown = ui.display_text(reply.text, reply.ui_cards)
         assert "free of charge" not in shown  # the card already shows "Free"
     assert "Shall I cancel this booking?" in ui.display_text(summary.text, summary.ui_cards)
+
+
+def test_app_reads_the_api_key_from_streamlit_secrets(isolated_data, monkeypatch):
+    """Streamlit Cloud provides keys only through st.secrets, never a .env file."""
+    for name in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(isolated_data)  # only the secret set below, not the local secrets.toml
+    app = AppTest.from_file(APP_PATH, default_timeout=60)
+    app.secrets["GROQ_API_KEY"] = "gsk_test_key_from_cloud_secrets"
+    app.run()
+    assert not app.exception
+    assert not app.error  # no "GROQ_API_KEY is not set"
+    assert "How can we help" in "".join(m.value for m in app.markdown)

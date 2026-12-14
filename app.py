@@ -10,6 +10,8 @@ The conversation id is kept in the URL (?c=...), so refreshing the page — or
 restarting the app — resumes the same conversation.
 """
 
+import os
+
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -138,7 +140,22 @@ def render_welcome() -> None:
                               on_click=queue_message, args=(suggestion,))
 
 
+def load_secrets_into_env() -> None:
+    """On Streamlit Community Cloud the API keys come from the app's Secrets
+    (st.secrets), not from a .env file. The backend reads environment variables,
+    so copy top-level text secrets there. Values already set (e.g. from .env
+    locally) win, and having no secrets at all is fine."""
+    try:
+        secrets = dict(st.secrets)
+    except FileNotFoundError:  # no secrets.toml and no cloud secrets
+        return
+    for name, value in secrets.items():
+        if isinstance(value, str) and value.strip():
+            os.environ.setdefault(name, value.strip())
+
+
 def main() -> None:
+    load_secrets_into_env()
     st.markdown(ui.header_html(), unsafe_allow_html=True)
     try:
         bot = get_chatbot()

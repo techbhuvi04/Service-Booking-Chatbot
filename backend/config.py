@@ -105,7 +105,8 @@ def require_groq_api_key() -> str:
     key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         raise MissingAPIKeyError(
-            "GROQ_API_KEY is not set. Copy .env.example to .env and add your key."
+            "GROQ_API_KEY is not set. Locally: copy .env.example to .env and add your key. "
+            "On Streamlit Cloud: add it in App settings → Secrets."
         )
     return key
 
